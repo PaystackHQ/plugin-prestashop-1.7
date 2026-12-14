@@ -25,43 +25,9 @@
 */
 
 /**
- * @deprecated 1.5.0 This file is deprecated, use moduleFrontController instead
+ * @deprecated 1.5.0 Replaced by the module front controllers. Kept as a
+ * redirect because file copies over an old install don't remove it.
  */
 
-include(dirname(__FILE__).'/../../config/config.inc.php');
-include(dirname(__FILE__).'/../../header.php');
-include(dirname(__FILE__).'/../../init.php');
-
-$context = Context::getContext();
-$cart = $context->cart;
-$paystack = Module::getInstanceByName('paystack');
-
-if ($cart->id_customer == 0 or $cart->id_address_delivery == 0 or $cart->id_address_invoice == 0 or !$paystack->active) {
-    Tools::redirect('index.php?controller=order&step=1');
-}
-
-// Check that this payment option is still available in case the customer changed his address just before the end of the checkout process
-$authorized = false;
-foreach (Module::getPaymentModules() as $module) {
-    if ($module['name'] == 'paystack') {
-        $authorized = true;
-        break;
-    }
-}
-if (!$authorized) {
-    die($paystack->getTranslator()->trans('This payment method is not available.', array(), 'Modules.EftSecure.Shop'));
-}
-
-$customer = new Customer((int)$cart->id_customer);
-
-if (!Validate::isLoadedObject($customer)) {
-    Tools::redirect('index.php?controller=order&step=1');
-}
-
-$currency = $context->currency;
-$total = (float)($cart->getOrderTotal(true, Cart::BOTH));
-
-$paystack->validateOrder($cart->id, Configuration::get('PS_OS_PAYSTACK'), $total, $paystack->displayName, null, array(), (int)$currency->id, false, $customer->secure_key);
-
-$order = new Order($paystack->currentOrder);
-Tools::redirect('index.php?controller=order-confirmation&id_cart='.$cart->id.'&id_module='.$paystack->id.'&id_order='.$paystack->currentOrder.'&key='.$customer->secure_key);
+header('Location: ../../index.php?controller=order', true, 302);
+exit;

@@ -25,17 +25,9 @@
 */
 
 /**
- * @deprecated 1.5.0 This file is deprecated, use moduleFrontController instead
+ * @deprecated 1.5.0 Replaced by the module front controllers. Kept as a
+ * redirect because file copies over an old install don't remove it.
  */
 
-/* SSL Management */
-$useSSL = true;
-
-require('../../config/config.inc.php');
-Tools::displayFileAsDeprecated();
-
-// init front controller in order to use Tools::redirect
-$controller = new FrontController();
-$controller->init();
-
-Tools::redirect(Context::getContext()->link->getModuleLink('paystack', 'payment'));
+header('Location: ../../index.php?controller=order', true, 302);
+exit;
