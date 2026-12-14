@@ -46,7 +46,7 @@ class Paystack extends PaymentModule
     {
         $this->name = 'paystack';
         $this->tab = 'payments_gateways';
-        $this->version = '1.0.3';
+        $this->version = '1.3.3';
         $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
         $this->author = 'Paystack';
         $this->controllers = array('payment', 'validation');
