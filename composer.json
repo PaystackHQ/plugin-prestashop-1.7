@@ -1,0 +1,22 @@
+{
+    "name": "paystackhq/plugin-prestashop-1.7",
+    "description": "Test scaffolding for the Paystack PrestaShop module",
+    "type": "project",
+    "require-dev": {
+        "phpunit/phpunit": "^9.6"
+    },
+    "autoload-dev": {
+        "classmap": [
+            "paystack/classes/"
+        ],
+        "files": [
+            "tests/ps_version.php"
+        ]
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "7.3"
+        }
+    }
+}

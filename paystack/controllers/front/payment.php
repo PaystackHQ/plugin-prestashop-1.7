@@ -45,9 +45,9 @@ class PaystackPaymentModuleFrontController extends ModuleFrontController
 
         $total = sprintf(
             $this->getTranslator()->trans('%1$s (tax incl.)', array(), 'Modules.Paystack.Shop'),
-            $this->context->getCurrentLocale()->formatPrice(
+            $this->module->formatPrice(
                 $cart->getOrderTotal(true, Cart::BOTH),
-                (new Currency($cart->id_currency))->iso_code
+                (int)$cart->id_currency
             )
         );
 

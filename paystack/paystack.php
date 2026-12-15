@@ -30,6 +30,12 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+if (PHP_VERSION_ID >= 70100) {
+    require_once dirname(__FILE__) . '/classes/PaystackTransactionValidator.php';
+    require_once dirname(__FILE__) . '/classes/PaystackReference.php';
+    require_once dirname(__FILE__) . '/classes/PaystackConfig.php';
+}
+
 class Paystack extends PaymentModule
 {
     private $_html = '';
@@ -46,7 +52,7 @@ class Paystack extends PaymentModule
     {
         $this->name = 'paystack';
         $this->tab = 'payments_gateways';
-        $this->version = '1.3.3';
+        $this->version = '1.3.4';
         $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
         $this->author = 'Paystack';
         $this->controllers = array('payment', 'validation');
@@ -116,11 +122,17 @@ class Paystack extends PaymentModule
             return false;
         }
 
+        // A fresh install never issued an unsigned reference, so 1 (long past) keeps the legacy window closed; 0 would let it open lazily.
+        Configuration::updateGlobalValue('PAYSTACK_SIGNED_SINCE', 1);
+
         return true;
     }
 
     public function uninstall()
     {
+        Configuration::deleteByName('PAYSTACK_SIGNED_SINCE');
+        Configuration::deleteByName('PAYSTACK_HALT_UNTIL');
+        Configuration::deleteByName('PAYSTACK_MODE');
 
         if (
             !Configuration::deleteByName('PAYSTACK_TEST_SECRETKEY')
@@ -137,13 +149,78 @@ class Paystack extends PaymentModule
     protected function _postProcess()
     {
         if (Tools::isSubmit('btnSubmit')) {
-            Configuration::updateValue('PAYSTACK_TEST_SECRETKEY', Tools::getValue('PAYSTACK_TEST_SECRETKEY'));
-            Configuration::updateValue('PAYSTACK_TEST_PUBLICKEY', Tools::getValue('PAYSTACK_TEST_PUBLICKEY'));
-            Configuration::updateValue('PAYSTACK_LIVE_SECRETKEY', Tools::getValue('PAYSTACK_LIVE_SECRETKEY'));
-            Configuration::updateValue('PAYSTACK_LIVE_PUBLICKEY', Tools::getValue('PAYSTACK_LIVE_PUBLICKEY'));
+            $rejected = false;
+            $current = PHP_VERSION_ID >= 70100 ? array(PaystackConfig::isTestMode(), PaystackConfig::secretKey()) : null;
+            foreach (array('PAYSTACK_TEST_SECRETKEY', 'PAYSTACK_TEST_PUBLICKEY', 'PAYSTACK_LIVE_SECRETKEY', 'PAYSTACK_LIVE_PUBLICKEY') as $field) {
+                $value = (string)Tools::getValue($field);
+                if (PHP_VERSION_ID >= 70100 && !PaystackConfig::fieldPrefixValid($field, $value)) {
+                    $rejected = true;
+                    $this->_html .= $this->displayError($this->keyPrefixError($field, PaystackConfig::prefixFor($field)));
+                    continue;
+                }
+                Configuration::updateValue($field, $value);
+            }
             Configuration::updateValue('PAYSTACK_MODE', Tools::getValue('PAYSTACK_MODE'));
+            if ($current !== null && PaystackConfig::haltClearedBySave($current[0], $current[1], PaystackConfig::isTestMode(), PaystackConfig::secretKey())) {
+                Configuration::deleteByName('PAYSTACK_HALT_UNTIL');
+            }
+            if ($rejected) {
+                return;
+            }
         }
         $this->_html .= $this->displayConfirmation($this->trans('Settings updated', array(), 'Admin.Global'));
+    }
+
+    // One literal trans() per field so the translation extractor sees every text.
+    private function keyPrefixError($field, $prefix)
+    {
+        switch ($field) {
+            case 'PAYSTACK_TEST_SECRETKEY':
+                $text = $this->trans('The Test Secret key was not saved: it must start with %prefix%.', array(), 'Modules.Paystack.Admin');
+                break;
+            case 'PAYSTACK_TEST_PUBLICKEY':
+                $text = $this->trans('The Test Public key was not saved: it must start with %prefix%.', array(), 'Modules.Paystack.Admin');
+                break;
+            case 'PAYSTACK_LIVE_SECRETKEY':
+                $text = $this->trans('The Live Secret key was not saved: it must start with %prefix%.', array(), 'Modules.Paystack.Admin');
+                break;
+            default:
+                $text = $this->trans('The Live Public key was not saved: it must start with %prefix%.', array(), 'Modules.Paystack.Admin');
+                break;
+        }
+
+        return strtr($text, array('%prefix%' => $prefix));
+    }
+
+    // One literal trans() per reason so the translation extractor sees every text.
+    private function unavailableWarning()
+    {
+        if (PHP_VERSION_ID < 70100) {
+            return $this->trans('Paystack is hidden at checkout: this module needs PHP 7.1 or newer.', array(), 'Modules.Paystack.Admin');
+        }
+        switch (PaystackConfig::unavailableReason()) {
+            case 'keys_missing':
+                return $this->trans('Paystack is hidden at checkout: the public and secret key for the selected mode are not both set.', array(), 'Modules.Paystack.Admin');
+            case 'key_mismatch':
+                return $this->trans('Paystack is hidden at checkout: the saved keys do not match the selected mode (test keys start with pk_test_ and sk_test_, live keys with pk_live_ and sk_live_).', array(), 'Modules.Paystack.Admin');
+            case 'halted':
+                return $this->trans('Paystack is hidden at checkout for a few minutes because Paystack rejected the secret key. Check that the keys are correct and the live or test mode is right.', array(), 'Modules.Paystack.Admin');
+        }
+        if (!PaystackConfig::paidStateUsable(new OrderState((int)Configuration::get('PS_OS_PAYSTACK')))) {
+            return $this->trans('Paystack is hidden at checkout: its "Payment successful" order state is missing or no longer marked as validated (logable). Restore it, or reset the module.', array(), 'Modules.Paystack.Admin');
+        }
+
+        return '';
+    }
+
+    // Warns only: the payment itself works, but its log rows would be dropped.
+    private function logLevelWarning()
+    {
+        if (PHP_VERSION_ID >= 70100 && PaystackConfig::logRowsDropped((int)Configuration::get('PS_MIN_LOGGER_LEVEL_IN_DB'))) {
+            return $this->trans('The shop minimum log severity (Advanced Parameters > Logs) is above 3, so Paystack payment alerts are not recorded. Set it to 3 or lower, or a payment that fails to create an order will leave nothing in the log to follow up.', array(), 'Modules.Paystack.Admin');
+        }
+
+        return '';
     }
 
     private function _displayPaystack()
@@ -170,6 +247,14 @@ class Paystack extends PaymentModule
             $this->_html .= '<br />';
         }
 
+        $warning = $this->unavailableWarning();
+        if ($warning !== '') {
+            $this->_html .= $this->displayWarning($warning);
+        }
+        $warning = $this->logLevelWarning();
+        if ($warning !== '') {
+            $this->_html .= $this->displayWarning($warning);
+        }
         $this->_html .= $this->_displayPaystack();
         $this->_html .= $this->renderForm();
 
@@ -178,7 +263,7 @@ class Paystack extends PaymentModule
 
     public function hookPaymentOptions($params)
     {
-        if (!$this->active) {
+        if (!$this->active || PHP_VERSION_ID < 70100) {
             return;
         }
 
@@ -188,14 +273,12 @@ class Paystack extends PaymentModule
         if (!$this->checkCurrencyNGN($params['cart'])) {
             return;
         }
-        $config = $this->getConfigFieldsValues();
-        if ($config['PAYSTACK_MODE'] == 1) {
-            $key = $config['PAYSTACK_TEST_PUBLICKEY'];
-        } else {
-            $key = $config['PAYSTACK_LIVE_PUBLICKEY'];
+        if (PaystackConfig::unavailableReason() !== null) {
+            return;
         }
-
-        if ($key == '') {
+        // Not getConfigFieldsValues(): it lets request parameters override the stored keys.
+        $key = PaystackConfig::publicKey();
+        if (!PaystackConfig::paidStateUsable(new OrderState((int)Configuration::get('PS_OS_PAYSTACK')))) {
             return;
         }
         $gateway_chosen = 'none';
@@ -205,12 +288,17 @@ class Paystack extends PaymentModule
             $customer = new Customer((int)($cart->id_customer));
             $amount = $cart->getOrderTotal(true, Cart::BOTH);
             $currency_order = new Currency($cart->id_currency);
+            // Opens the window in which unsigned pre-upgrade references are still honoured, including after a file-copy upgrade.
+            if ((int)Configuration::get('PAYSTACK_SIGNED_SINCE') === 0) {
+                Configuration::updateGlobalValue('PAYSTACK_SIGNED_SINCE', time());
+            }
+            $reference = PaystackReference::issue((int)$params['cart']->id);
             $params = array(
-                "reference"   => 'order_' . $params['cart']->id . '_' . time(),
+                "reference"   => $reference,
                 "amount"      => number_format($amount, 2),
                 "pcolor"      => '',
                 "scolor"      => '',
-                "total_amount" => $amount * 100,
+                "total_amount" => PaystackTransactionValidator::toMinorUnits($amount),
                 "key"         => $key,
                 "currency"    => $currency_order->iso_code,
                 "currencies"  => $this->getCurrency((int)$cart->id_currency),
@@ -282,9 +370,9 @@ class Paystack extends PaymentModule
             $this->smarty->assign(
                 array(
                     'shop_name' => $this->context->shop->name,
-                    'total' => $this->context->getCurrentLocale()->formatPrice(
+                    'total' => $this->formatPrice(
                         $params['order']->getOrdersTotalPaid(),
-                        (new Currency($params['order']->id_currency))->iso_code
+                        (int)$params['order']->id_currency
                     ),
                     'paystackOwner' => $paystackOwner,
                     'status' => 'ok',
@@ -302,6 +390,27 @@ class Paystack extends PaymentModule
         }
 
         return $this->fetch('module:paystack/views/templates/hook/payment_return.tpl');
+    }
+
+    // Context::getCurrentLocale() is missing on some 1.7.x releases
+    public function formatPrice($amount, $idCurrency)
+    {
+        $currency = new Currency((int)$idCurrency);
+        if (method_exists($this->context, 'getCurrentLocale')) {
+            $locale = $this->context->getCurrentLocale();
+            if ($locale) {
+                return $locale->formatPrice($amount, $currency->iso_code);
+            }
+        }
+
+        if (method_exists('Tools', 'getContextLocale')) {
+            return Tools::getContextLocale($this->context)->formatPrice($amount, $currency->iso_code);
+        }
+        if (method_exists('Tools', 'displayPrice')) {
+            return Tools::displayPrice($amount, $currency);
+        }
+
+        return number_format($amount, 2) . ' ' . $currency->iso_code;
     }
 
     public function checkCurrency($cart)

@@ -32,6 +32,8 @@ class presta_1_7_paystack_plugin_tracker {
         curl_setopt($ch,CURLOPT_POSTFIELDS, $fields_string);
 
         curl_setopt($ch,CURLOPT_RETURNTRANSFER, true); 
+        curl_setopt($ch,CURLOPT_CONNECTTIMEOUT, 2);
+        curl_setopt($ch,CURLOPT_TIMEOUT, 3);
 
         //execute post
         $result = curl_exec($ch);
